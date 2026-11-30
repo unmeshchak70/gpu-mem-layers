@@ -5,17 +5,21 @@
 #include <unordered_map>
 
 
-class BufferPoolManager {
+class BufferPool {
  public:
-  BufferPoolManager(size_t num_frames);
-  ~BufferPoolManager();
+  BufferPool(int bpSize);
+  virtual ~BufferPool();
 
   auto Size() const;
-  auto Gather();
-  auto Scatter();
+  auto Find(int idx) -> float*;
 
  private:
-  const int num_rows_;
+  int bufferPoolSize;
+  int currSize;
+  int colSize;
+
+  // value rows to fetch from CPU memory
+  float *valueRows;
 
   std::unordered_map<int, float*> rows;
 };
