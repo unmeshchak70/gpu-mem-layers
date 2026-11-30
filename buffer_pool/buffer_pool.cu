@@ -33,4 +33,6 @@ auto BufferPool::Find(int idx) -> float* {
 
   rows[idx] = cudaDeviceRow;
 
+  return cudaDeviceRow;
+
 }
