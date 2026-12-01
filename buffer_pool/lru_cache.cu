@@ -1,7 +1,11 @@
 #include "lru_cache.h"
 
-LRUCache::LRUCache(int capacity)
-    : cap(capacity), size(0), start(nullptr), end(nullptr) {}
+LRUCache::LRUCache(int capacity) {
+    cap = capacity;
+    size = 0;
+    start = nullptr;
+    end = nullptr;
+}
 
 float* LRUCache::get(int key) {
     if (nodes.find(key) == nodes.end()) return nullptr;

@@ -1,55 +1,52 @@
-#include <
+#include "lfu_cache.h"
 
-LRUCache::LRUCache(int capacity) {
+LFUCache::LFUCache(int capacity) {
     cap = capacity;
-    size = 0;
-    start = nullptr;
-    end = nullptr;
+    size = 0; 
+    minFrequency = 0;
 }
+    
 
-float* LRUCache::get(int key) {
-    if (nodes.find(key) == nodes.end()) return -1;
-    ListNode* n = nodes[key];
 
-    if (n != start) {
-        if (n == end) end = end->prev;
-        if (n->prev) n->prev->next = n->next;
-        if (n->next) n->next->prev = n->prev;
+float* LFUCache::get(int key) {
+    const auto it = cache.find(key);
+    if (it == cache.end()) return nullptr;
 
-        n->prev = nullptr;
-        n->next = start;
-        if (start) start->prev = n;
-        start = n;
+    const int f = it->second.first;
+    const auto iter = it->second.second;
+    const auto kv = *iter;
+    frequencies[f].erase(iter);
+    if (frequencies[f].empty()) {
+        frequencies.erase(f);
+
+        if (minFrequency == f) {
+            minFrequency++;
+        }
     }
 
-    if (!end) end = start;
-
-    return n->value;
+    insert(key, f + 1, kv.second);
+    return kv.second;
 }
 
-void LRUCache::put(int key, int value) {
-    if (nodes.find(key) != nodes.end()) {
-        ListNode* node = nodes[key];
-        node->value = value;
-        get(key); 
+void LFUCache::put(int key, float* value) {
+    if (cap <= 0) {
         return;
     }
-
-    ListNode* newNode = new ListNode(key, value);
-    newNode->next = start;
-    if (start) start->prev = newNode;
-    start = newNode;
-    if (!end) end = newNode;
-
-    nodes[key] = newNode;
-    size++;
-
-    if (size > cap) {
-        nodes.erase(end->key);
-        ListNode* prevEnd = end->prev;
-        if (prevEnd) prevEnd->next = nullptr;
-        delete end;
-        end = prevEnd;
-        size--;
+    const auto it = cache.find(key);
+    if (it != cache.end()) {
+        it->second.second->second = value;
+        get(key);
+        return;
     }
+    if (cap == cache.size()) {
+        cache.erase(frequencies[minFrequency].front().first);
+        frequencies[minFrequency].pop_front();
+
+        if (frequencies[minFrequency].empty()) {
+            frequencies.erase(minFrequency);
+        }
+    }
+
+    minFrequency = 1;
+    insert(key, 1, value);
 }
