@@ -7,16 +7,21 @@
 
 class BufferPool {
  public:
-  BufferPool(int bpSize);
+  BufferPool(int bpSize, int clSize, float* vRows);
   virtual ~BufferPool();
 
   auto Size() const;
-  auto Find(int idx) -> float*;
+  auto FindHash(int idx) -> float*;
+  auto FindLRU(int idx) -> float*;
+  auto FindLFU(int idx) -> float*;
 
  private:
   int bufferPoolSize;
   int currSize;
   int colSize;
+
+  enum class CacheType {LRU, Hash, LFU};
+  CacheType style = CacheType::LRU;
 
   // value rows to fetch from CPU memory
   float *valueRows;
