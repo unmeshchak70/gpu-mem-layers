@@ -11,7 +11,7 @@ objs/
 /*.csv
 /*_log.txt
 
-# Generated data: large, reproducible from workload_gen.py / pytorch_ref.py
+# Generated data: large, reproducible from workload_gen.py
 traces/
 golden/
 

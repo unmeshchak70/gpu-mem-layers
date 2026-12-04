@@ -1,30 +1,3 @@
-"""Synthetic row-id traces for the product-key memory buffer pool.
-
-Usage:
-    python workload_gen.py gen   --out traces/z1 --alpha 1.0 --drift 0.01
-    python workload_gen.py gen   --out traces/pkm --mode pkm --rows 16777216 --alpha 0.8
-    python workload_gen.py stats traces/z1
-    python workload_gen.py test
-
-Knobs:
-    alpha     skew. Bounded Zipf, P(rank r) ∝ (r+1)^-alpha. 0 = uniform; ~1 = heavy skew.
-    drift     reuse across batches. After each batch, this fraction of the hot set
-              (top hot_frac of ranks) is swapped with random cold rows. 0 = hot set never
-              changes (best case for a cache); larger = working set moves faster.
-    mode      iid: every id is an independent Zipf draw over all rows.
-              pkm: product-key structure. Each (token, head) draws k distinct subkeys per
-                   half from Zipf over n = sqrt(rows) subkeys (Gumbel-top-k, so draws are
-                   distinct like real top-k), scores each by log p + Gumbel noise, and keeps
-                   the best k of the k^2 pairs; id = i*n + j. Each head has its own subkey
-                   permutation, as each head has its own C1, C2. Skew compounds across the
-                   two halves, so the row-level skew is higher than alpha suggests.
-Hot rows are spread over the table by a random rank→id permutation (no spatial locality).
-
-Output (in --out):
-    trace.bin   uint32 little-endian, shape [batches, T, h, k] (row-major)
-    meta.json   all parameters + seed
-`pytorch_ref.py replay --trace OUT/trace.bin --k K` produces golden outputs for a trace.
-"""
 import argparse
 import json
 import math
@@ -37,8 +10,6 @@ import numpy as np
 
 ROW_BYTES = 1024  # 512 fp16 values
 
-
-# --------------------------------------------------------------------------- sampling
 
 class ZipfRanks:
     """Bounded Zipf over ranks 0..n-1: P(r) ∝ (r+1)^-alpha."""
@@ -88,8 +59,6 @@ def drift_perm(perm, rng, hot, drift):
     b = hot + rng.choice(len(perm) - hot, m, replace=False)
     perm[a], perm[b] = perm[b], perm[a].copy()
 
-
-# --------------------------------------------------------------------------- generator
 
 def generate(out, mode="iid", rows=1 << 22, batches=100, T=1024, h=4, k=32,
              alpha=1.0, drift=0.0, hot_frac=0.01, seed=0, quiet=False):
@@ -165,7 +134,6 @@ def load_trace(out):
     return trace.reshape(meta["batches"], meta["ids_per_batch"]), meta
 
 
-# --------------------------------------------------------------------------- stats
 
 def lru_distances(trace, rows):
     """LRU stack distance of every (batch, unique id) access, at batch granularity.
@@ -177,8 +145,8 @@ def lru_distances(trace, rows):
 
     Yields (unique_ids, counts, distances) per batch.
     """
-    last = np.full(rows, -1, np.int64)            # id → timestamp of last touch
-    alive = np.zeros(trace.size, np.int8)          # timestamp → still someone's last touch
+    last = np.full(rows, -1, np.int64)            # id -> timestamp of last touch
+    alive = np.zeros(trace.size, np.int8)          # timestamp -> still someone's last touch
     now = 0
     for batch in trace:
         u, cnt = np.unique(batch, return_counts=True)
@@ -265,7 +233,6 @@ def print_stats(res):
               f"{c['lru_miss_mb_per_batch']:>18.2f}")
 
 
-# --------------------------------------------------------------------------- self-tests
 
 def lru_reference(trace, C):
     """Plain OrderedDict LRU with the same batch semantics as lru_distances."""
@@ -361,7 +328,6 @@ def run_tests():
     print("all tests passed")
 
 
-# --------------------------------------------------------------------------- CLI
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

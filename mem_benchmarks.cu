@@ -1,38 +1,3 @@
-// Memory microbenchmarks for the product-key memory buffer pool.
-//
-// Measures the bandwidths in the performance model B_eff = (h/B_device + (1-h)/B_fetch)^-1
-// and the miss count m* where a bulk fetch starts to beat zero-copy reads.
-//
-// Build (RTX 2080 = Turing, sm_75):
-//   nvcc -O3 -std=c++17 -arch=sm_75 -Xcompiler -fopenmp -o mem_benchmarks mem_benchmarks.cu
-// Run:
-//   ./mem_benchmarks > results.csv                 # everything (~3 GB pinned host, ~4.2 GB device)
-//   ./mem_benchmarks --only zc_gather,bulk_gather  # subset
-//   ./mem_benchmarks --help
-//
-// Output: CSV on stdout, progress and correctness checks on stderr.
-//   bench,bytes,rows,time_ms,gbps,rows_per_s
-//   bytes = useful bytes moved (rows * 1 KB for gathers); gbps = bytes / time.
-//   Every time is the median of --iters runs after 3 warmup runs.
-//
-// Benchmarks (1 KB rows, ids uniform over the table, a fresh id set every run so
-// results are not L2 hits):
-//   dev_seq        sequential read of device memory                       4 KB .. max-bytes
-//   dev_gather     warp-per-row gather, device table -> device buffer     m = 1 .. max-rows
-//   dev_gather_ro  same, read only (what the weighted sum does on a hit)
-//   zc_seq         sequential read of mapped pinned host memory (zero-copy)
-//   zc_gather      warp-per-row gather, mapped host table -> device buffer
-//   zc_gather_ro   same, read only (zero-copy miss path feeding the weighted sum)
-//   h2d_pinned     one cudaMemcpyAsync from pinned host memory            4 KB .. max-bytes
-//   h2d_pageable   one cudaMemcpyAsync from malloc'd host memory
-//   h2d_per_row    one 1 KB cudaMemcpyAsync per row (naive on-demand fetch) m = 1 .. max-per-row
-//   bulk_gather    CPU copies m rows into pinned staging, one H2D copy, scatter kernel
-//                  into random cache slots. Emits bulk_cpu, bulk_xfer (copy + scatter)
-//                  and bulk_total rows. Reads the same pinned table as zc_gather.
-//
-// Table contents: 32-bit word i of a table holds the value i, so word j of row r is
-// r*256 + j. Gathers that write output are checked against this after each sweep.
-
 #include <cuda_runtime.h>
 
 #include <algorithm>
@@ -45,6 +10,8 @@
 #include <string>
 #include <vector>
 
+// https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/intro-to-cuda-cpp.html
+// 2.1.7. Error Checking in CUDA
 #define CK(x)                                                                         \
   do {                                                                                \
     cudaError_t e_ = (x);                                                             \
@@ -54,32 +21,30 @@
     }                                                                                 \
   } while (0)
 
-constexpr size_t ROW_BYTES = 1024;                       // 512 fp16 values
-constexpr int VEC_PER_ROW = ROW_BYTES / sizeof(uint4);   // 64 x 16 B
+constexpr size_t ROW_BYTES = 1024; 
+constexpr int VEC_PER_ROW = ROW_BYTES / sizeof(uint4);
 constexpr int WORDS_PER_ROW = ROW_BYTES / sizeof(uint32_t);
-constexpr int THREADS = 256;                             // 8 warps per block
+constexpr int THREADS = 256; 
 constexpr unsigned MAGIC = 0x9E3779B9u;
 
-// --------------------------------------------------------------------------- kernels
 
 __global__ void fill_index(uint32_t* p, size_t n) {
   for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x)
     p[i] = (uint32_t)i;
 }
 
-// Sequential read. The data-dependent store keeps the compiler from dropping the loads.
 __global__ void read_seq(const uint4* __restrict__ p, size_t n, unsigned* sink) {
   uint4 acc = make_uint4(0, 0, 0, 0);
   for (size_t i = blockIdx.x * (size_t)blockDim.x + threadIdx.x; i < n; i += (size_t)gridDim.x * blockDim.x) {
     uint4 v = p[i];
     acc.x ^= v.x; acc.y ^= v.y; acc.z ^= v.z; acc.w ^= v.w;
   }
+  // we want to stop the compiler from deleting memory reads which we are trying to time
+  // checking this expression to a magic number (which will basically always be false)
+  // ensures that the memory write doesn't get included in the benchmark
   if ((acc.x ^ acc.y ^ acc.z ^ acc.w) == MAGIC) *sink = acc.x;
 }
 
-// One warp per 1 KB row. Lane l loads 16 B at l and l+32, so each load instruction of
-// the warp covers 512 contiguous bytes. `table` may be device memory or a mapped host
-// pointer (zero-copy); the kernel is identical.
 template <bool WRITE>
 __global__ void gather_rows(const uint4* __restrict__ table, const uint32_t* __restrict__ ids,
                             int m, uint4* __restrict__ out, unsigned* sink) {
@@ -93,12 +58,11 @@ __global__ void gather_rows(const uint4* __restrict__ table, const uint32_t* __r
     uint4* dst = out + (size_t)w * VEC_PER_ROW;
     dst[lane] = a;
     dst[lane + 32] = b;
-  } else if ((a.x ^ a.y ^ b.z ^ b.w) == MAGIC) {
+  } else if ((a.x ^ a.y ^ b.z ^ b.w) == MAGIC) { // same as read_seq
     *sink = a.x;
   }
 }
 
-// Last step of the bulk path: staged row w goes to cache slot slots[w].
 __global__ void scatter_rows(const uint4* __restrict__ staging, const uint32_t* __restrict__ slots,
                              int m, uint4* __restrict__ cache) {
   int w = (int)((blockIdx.x * (size_t)blockDim.x + threadIdx.x) >> 5);
@@ -112,16 +76,15 @@ __global__ void scatter_rows(const uint4* __restrict__ staging, const uint32_t* 
 
 static inline int warp_blocks(int m) { return (m + THREADS / 32 - 1) / (THREADS / 32); }
 
-// --------------------------------------------------------------------------- harness
 
 struct Args {
-  size_t dev_rows = size_t(1) << 21;   // device table: 2 GB
-  size_t host_rows = size_t(1) << 21;  // pinned host table: 2 GB
-  size_t max_bytes = size_t(1) << 30;  // largest sequential / memcpy size
-  int max_rows = 1 << 20;              // largest gather (rows)
-  int max_per_row = 1 << 14;           // largest h2d_per_row sweep (it is slow)
+  size_t dev_rows = size_t(1) << 21;
+  size_t host_rows = size_t(1) << 21;
+  size_t max_bytes = size_t(1) << 30;
+  int max_rows = 1 << 20;
+  int max_per_row = 1 << 14;
   int iters = 20;
-  std::string only;                    // comma-separated bench names; empty = all
+  std::string only;
 };
 
 static void usage(int code) {
@@ -153,7 +116,7 @@ static Args parse(int argc, char** argv) {
   }
   if (a.iters < 1 || a.max_rows < 1 || a.dev_rows < 1 || a.host_rows < 1) usage(1);
   if (a.dev_rows > (size_t(1) << 32) || a.host_rows > (size_t(1) << 32)) {
-    fprintf(stderr, "row ids are uint32: tables must have <= 2^32 rows\n");
+    fprintf(stderr, "tables must have <= 2^32 rows\n");
     exit(1);
   }
   a.max_per_row = std::min(a.max_per_row, a.max_rows);
@@ -169,8 +132,9 @@ static float median(std::vector<float> v) {
   return v[v.size() / 2];
 }
 
-// Median GPU time (cudaEvents on the default stream) of fn(i) over iters runs.
-// Warmup runs call fn(iters), fn(iters+1), fn(iters+2), so every call sees its own id set.
+// Median GPU time (cudaEvents on the default stream) of fn(i) over iters runs
+// https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html
+// 2.5.3. CUDA Events
 template <class F>
 static float median_ms(int iters, F fn) {
   static cudaEvent_t a = nullptr, b = nullptr;
@@ -201,25 +165,25 @@ static void csv(const char* bench, size_t bytes, size_t rows, double ms) {
 
 struct Bufs {
   int num_sms = 0;
-  int nsets = 0;                       // iters + 3 id sets of max_rows ids each
+  int nsets = 0; // iters + 3 id sets of max_rows ids each
 
-  uint4* d_table = nullptr;            // device table, dev_rows rows
+  uint4* d_table = nullptr; // device table, dev_rows rows
   size_t d_table_bytes = 0;
-  uint4* h_table = nullptr;            // pinned + mapped host table, host_rows rows
-  const uint4* h_table_dev = nullptr;  // device-side alias of h_table (zero-copy)
+  uint4* h_table = nullptr; // pinned + mapped host table, host_rows rows
+  const uint4* h_table_dev = nullptr; // device-side alias of h_table (zero-copy)
   size_t h_table_bytes = 0;
-  void* h_pageable = nullptr;          // malloc'd source for h2d_pageable
+  void* h_pageable = nullptr; // malloc'd source for h2d_pageable
   size_t h_pageable_bytes = 0;
 
-  uint4* d_out = nullptr;              // gather / memcpy destination, also the "cache"
+  uint4* d_out = nullptr; // gather/memcpy destination, also the "cache"
   size_t d_out_bytes = 0;
-  uint4* h_staging = nullptr;          // pinned staging for bulk_gather, max_rows rows
+  uint4* h_staging = nullptr; // pinned staging for bulk_gather, max_rows rows
   uint4* d_staging = nullptr;
 
-  std::vector<uint32_t> h_ids_dev, h_ids_host;  // [nsets][max_rows]
-  uint32_t* d_ids_dev = nullptr;                // ids over dev_rows
-  uint32_t* d_ids_host = nullptr;               // ids over host_rows
-  std::vector<uint32_t> h_slots;                // random permutation of [0, max_rows)
+  std::vector<uint32_t> h_ids_dev, h_ids_host; // [nsets][max_rows]
+  uint32_t* d_ids_dev = nullptr; // ids over dev_rows
+  uint32_t* d_ids_host = nullptr; // ids over host_rows
+  std::vector<uint32_t> h_slots; // random permutation of [0, max_rows)
   uint32_t* d_slots = nullptr;
   unsigned* d_sink = nullptr;
 };
@@ -244,7 +208,7 @@ static void check_rows(const char* name, const uint4* d_out, const uint32_t* ids
   fprintf(stderr, "check %-14s ok\n", name);
 }
 
-// --------------------------------------------------------------------------- benchmarks
+
 
 static void bench_seq(const char* name, const uint4* base, size_t avail, const Args& a,
                       const Bufs& B) {
@@ -312,12 +276,13 @@ static void bench_per_row(const Args& a, const Bufs& B) {
 }
 
 static void cpu_gather(uint4* dst, const uint4* table, const uint32_t* ids, int m) {
-#pragma omp parallel for schedule(static) if (m >= 256)
+  #pragma omp parallel for schedule(static) if (m >= 256)
   for (int i = 0; i < m; i++)
     memcpy(dst + (size_t)i * VEC_PER_ROW, table + (size_t)ids[i] * VEC_PER_ROW, ROW_BYTES);
 }
 
-// CPU gather -> one H2D copy -> scatter into cache slots. Returns {cpu, xfer, total} ms.
+// CPU gather -> one H2D copy -> scatter into cache slots
+// returns {cpu, xfer, total} ms
 static void bulk_once(const Bufs& B, const uint32_t* ids, int m, cudaEvent_t e0, cudaEvent_t e1,
                       float* cpu_ms, float* xfer_ms, float* total_ms) {
   using clk = std::chrono::steady_clock;
@@ -364,7 +329,7 @@ static void bench_bulk(const Args& a, const Bufs& B) {
   CK(cudaEventDestroy(e1));
 }
 
-// --------------------------------------------------------------------------- setup
+
 
 static void make_ids(std::vector<uint32_t>& h, uint32_t** d, size_t n, size_t rows, uint64_t seed) {
   std::mt19937_64 rng(seed);
@@ -419,7 +384,7 @@ int main(int argc, char** argv) {
     B.h_table_dev = (const uint4*)dp;
     uint32_t* w = (uint32_t*)B.h_table;
     long long nw = (long long)(B.h_table_bytes / 4);
-#pragma omp parallel for schedule(static)
+    #pragma omp parallel for schedule(static)
     for (long long i = 0; i < nw; i++) w[i] = (uint32_t)i;
     make_ids(B.h_ids_host, &B.d_ids_host, (size_t)B.nsets * a.max_rows, a.host_rows, 2);
   }
