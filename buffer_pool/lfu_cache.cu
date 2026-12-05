@@ -42,7 +42,6 @@ void LFUCache::put(int key, int value) {
     insert(key, 1, value);
 }
 
-// minFrequency can be stale after this until the next put(), so always follow evict() with put()
 int LFUCache::evict() {
     if (cache.empty()) return -1;
     auto& bucket = frequencies[minFrequency];
