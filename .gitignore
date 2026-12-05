@@ -4,6 +4,7 @@
 
 # Build outputs
 mem_benchmarks
+bp_bench
 *.o
 objs/
 

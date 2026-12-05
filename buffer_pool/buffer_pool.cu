@@ -1,7 +1,16 @@
 #include "buffer_pool.h"
+#include <cstdio>
+#include <cstdlib>
 #include <unordered_map>
 
-BufferPool::BufferPool(int bpSize, int clSize, float* vRows) {
+static void check(cudaError_t e, const char* what) {
+  if (e != cudaSuccess) {
+    fprintf(stderr, "BufferPool: %s: %s\n", what, cudaGetErrorString(e));
+    exit(1);
+  }
+}
+
+BufferPool::BufferPool(int bpSize, int clSize, float* vRows) : lru(bpSize), lfu(bpSize) {
   bufferPoolSize = bpSize;
   currSize = 0;
   colSize = clSize;
@@ -16,89 +25,77 @@ BufferPool::BufferPool(int bpSize, int clSize, float* vRows) {
   }
 }
 
-BufferPool::~BufferPool() {}
+BufferPool::~BufferPool() {
+  FreeEvicted();
+  for (auto& [id, row] : rows) cudaFree(row);
+}
+
+int BufferPool::Size() const { return currSize; }
+
+void BufferPool::FreeEvicted() {
+  for (float* row : evicted) check(cudaFree(row), "cudaFree");
+  evicted.clear();
+}
+
+auto BufferPool::Fetch(int idx) -> float* {
+  misses++;
+  float* cudaDeviceRow;
+  check(cudaMalloc(&cudaDeviceRow, sizeof(float) * colSize), "cudaMalloc");
+
+  check(cudaMemcpy(cudaDeviceRow,
+                   valueRows + (size_t)idx * colSize,
+                   sizeof(float) * colSize,
+                   cudaMemcpyHostToDevice), "cudaMemcpy");
+
+  rows[idx] = cudaDeviceRow;
+  return cudaDeviceRow;
+}
+
+void BufferPool::Evict(int idx) {
+  evicted.push_back(rows[idx]);
+  rows.erase(idx);
+}
 
 auto BufferPool::FindHash(int idx) -> float* {
-  if(rows != nullptr) {
-    return rows[idx];
-  } 
-  
-  float* cudaDeviceRow;
-  cudaMalloc(&cudaDeviceRow, sizeof(float) * colSize);
+  auto it = rows.find(idx);
+  if (it != rows.end()) return it->second;
 
-  cudaMemcpy(valueRows,
-               valueRows + idx * colSize,
-               sizeof(float) * colSize,
-               cudaMemcpyHostToDevice);
-
-  if(currSize == bufferPoolSize) {
-    for(auto [idx, row] : rows) {
-      rows.erase(idx);
-      break;
-    }
+  if (currSize == bufferPoolSize) {
+    Evict(rows.begin()->first);
   } else {
     currSize++;
   }
-
-  rows[idx] = cudaDeviceRow;
-
-  return cudaDeviceRow;
-
+  return Fetch(idx);
 }
 
 auto BufferPool::FindLRU(int idx) -> float* {
-  if(rows != nullptr) {
-    return rows[idx];
-  } 
-  
-  float* cudaDeviceRow;
-  cudaMalloc(&cudaDeviceRow, sizeof(float) * colSize);
+  auto it = rows.find(idx);
+  if (it != rows.end()) {
+    lru.get(idx);
+    return it->second;
+  }
 
-  cudaMemcpy(valueRows,
-               valueRows + idx * colSize,
-               sizeof(float) * colSize,
-               cudaMemcpyHostToDevice);
-
-  if(currSize == bufferPoolSize) {
-    for(auto [idx, row] : rows) {
-      rows.erase(idx);
-      break;
-    }
+  if (currSize == bufferPoolSize) {
+    Evict(lru.evict());
   } else {
     currSize++;
   }
-
-  rows[idx] = cudaDeviceRow;
-
-  return cudaDeviceRow;
-
+  lru.put(idx, idx);
+  return Fetch(idx);
 }
 
-
 auto BufferPool::FindLFU(int idx) -> float* {
-  if(rows != nullptr) {
-    return rows[idx];
-  } 
-  
-  float* cudaDeviceRow;
-  cudaMalloc(&cudaDeviceRow, sizeof(float) * colSize);
+  auto it = rows.find(idx);
+  if (it != rows.end()) {
+    lfu.get(idx);
+    return it->second;
+  }
 
-  cudaMemcpy(valueRows,
-               valueRows + idx * colSize,
-               sizeof(float) * colSize,
-               cudaMemcpyHostToDevice);
-
-  if(currSize == bufferPoolSize) {
-    for(auto [idx, row] : rows) {
-      rows.erase(idx);
-      break;
-    }
+  if (currSize == bufferPoolSize) {
+    Evict(lfu.evict());
   } else {
     currSize++;
   }
-
-  rows[idx] = cudaDeviceRow;
-
-  return cudaDeviceRow;
-
+  lfu.put(idx, idx);
+  return Fetch(idx);
 }

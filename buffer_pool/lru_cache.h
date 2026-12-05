@@ -1,5 +1,8 @@
+#pragma once
+
 #include <unordered_map>
 
+// key = table row id, value = buffer pool slot
 class LRUCache {
     private:
 
@@ -7,9 +10,9 @@ class LRUCache {
         ListNode *prev;
         ListNode *next;
         int key;
-        float* value;
+        int value;
 
-        ListNode(int k, float* v) : prev(nullptr), next(nullptr), key(k), value(v) {}
+        ListNode(int k, int v) : prev(nullptr), next(nullptr), key(k), value(v) {}
     };
 
     public:
@@ -20,7 +23,7 @@ class LRUCache {
         ListNode* end;
 
         LRUCache(int capacity);
-        float* get(int key);
-        void put(int key, float* value);
+        int get(int key);              // -1 on miss
+        void put(int key, int value);
+        int evict();                   // removes the LRU entry, returns its value (-1 if empty)
 };
-

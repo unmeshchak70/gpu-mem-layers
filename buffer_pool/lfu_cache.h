@@ -1,21 +1,24 @@
+#pragma once
+
 #include <unordered_map>
 #include <list>
 
+// key = table row id, value = buffer pool slot
 class LFUCache {
     public:
-        std::unordered_map<int, std::list<std::pair<int, float*>>> frequencies;
-        std::unordered_map<int, std::pair<int, std::list<std::pair<int, float*>>::iterator>> cache;
+        std::unordered_map<int, std::list<std::pair<int, int>>> frequencies;
+        std::unordered_map<int, std::pair<int, std::list<std::pair<int, int>>::iterator>> cache;
         int cap;
         int size;
         int minFrequency;
 
         LFUCache(int capacity);
-        float* get(int key);
-        void put(int key, float* value);
+        int get(int key);              // -1 on miss
+        void put(int key, int value);
+        int evict();                   // removes the LFU entry, returns its value (-1 if empty)
 
-        void insert(int key, int frequency, float* value) {
+        void insert(int key, int frequency, int value) {
             frequencies[frequency].push_back({key, value});
             cache[key] = {frequency, --frequencies[frequency].end()};
         }
 };
-

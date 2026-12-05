@@ -7,8 +7,8 @@ LRUCache::LRUCache(int capacity) {
     end = nullptr;
 }
 
-float* LRUCache::get(int key) {
-    if (nodes.find(key) == nodes.end()) return nullptr;
+int LRUCache::get(int key) {
+    if (nodes.find(key) == nodes.end()) return -1;
     ListNode* n = nodes[key];
 
     if (n != start) {
@@ -27,11 +27,11 @@ float* LRUCache::get(int key) {
     return n->value;
 }
 
-void LRUCache::put(int key, float* value) {
+void LRUCache::put(int key, int value) {
     if (nodes.find(key) != nodes.end()) {
         ListNode* node = nodes[key];
         node->value = value;
-        get(key); 
+        get(key);
         return;
     }
 
@@ -44,12 +44,18 @@ void LRUCache::put(int key, float* value) {
     nodes[key] = newNode;
     size++;
 
-    if (size > cap) {
-        nodes.erase(end->key);
-        ListNode* prevEnd = end->prev;
-        if (prevEnd) prevEnd->next = nullptr;
-        delete end;
-        end = prevEnd;
-        size--;
-    }
+    if (size > cap) evict();
+}
+
+int LRUCache::evict() {
+    if (!end) return -1;
+    ListNode* n = end;
+    end = n->prev;
+    if (end) end->next = nullptr;
+    else start = nullptr;
+    nodes.erase(n->key);
+    int v = n->value;
+    delete n;
+    size--;
+    return v;
 }

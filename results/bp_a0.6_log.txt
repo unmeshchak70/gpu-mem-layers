@@ -1,0 +1,6 @@
+trace traces/a0.6: 4194304 rows (4.29 GB), 20 batches x 131072 ids (k=32)
+device    cache   4194304 rows  median     0.412 ms/batch  (checks ok)
+zerocopy  cache         0 rows  median    10.522 ms/batch  (checks ok)
+ondemand  cache         0 rows  median   321.309 ms/batch  (checks ok)
+first_lru cache    419430 rows  median  1313.176 ms/batch  unique hit 0.176  (checks ok)
+pool_lru  cache    419430 rows  median    92.748 ms/batch  unique hit 0.199  (checks ok)
