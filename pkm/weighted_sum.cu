@@ -29,6 +29,30 @@ __global__ void kernelWeightedSum(float* rows, const float* scores, float* outpu
     output[index] = sum;
 }
 
+typedef struct {
+    int numberOfRows;
+    int rowsPerShard;
+    BufferPool pool;
+    int threadID;
+    int numRows;
+    int* rowIds;
+    float* cudaRows;
+    int valuesPerRow;
+} WorkerArgs;
+
+void* workerThreadStart(void* threadArgs) {
+    WorkerArgs* args = static_cast<WorkerArgs*>(threadArgs);
+
+    for (int j = 0; j < args->numberOfRows; j++) {
+        int shardID = j / args->numRows;
+        if(shardID == args->threadID) {
+            float* row = args->pool[shardID].FindLRU(args->rowIds[j], j);
+            cudaMemcpy(args->cudaRows + j * args->valuesPerRow, row,
+                        sizeof(float) * args->valuesPerRow, cudaMemcpyDeviceToDevice);
+        }
+    }
+}
+
 // References for learning how to use PyTorch to CUDA implementation
 // https://docs.pytorch.org/tutorials/advanced/cpp_custom_ops.html#registering-backend-implementations-for-an-operator
 // https://docs.pytorch.org/cppdocs/api/stable/operators.html
@@ -39,6 +63,8 @@ std::tuple<torch::stable::Tensor, double> benchmark_lru(
     int valuesPerRow = values.size(1);
     int numberOfRows = numQueries * numRows;
     int rowsPerPool = capacity / NUM_SHARDS;
+
+    pthread_t threads[NUM_SHARDS];
 
     std::vector<BufferPool> pools;
     for(int i = 0; i < NUM_SHARDS; i++) {    
@@ -55,15 +81,26 @@ std::tuple<torch::stable::Tensor, double> benchmark_lru(
     cudaDeviceSynchronize();
     double startTime = CycleTimer::currentSeconds();
 
+    for (int i=0; i<NUM_SHARDS; i++) {
+        args[i].numberOfRows = numberOfRows;
+        args[i].rowsPerShard = rowsPerShard;
+        args[i].pool = &pools[i];
+        args[i].threadID = i;
+        args[i].rowIds = rowIds;
+        args[i].cudaRows = cudaRows;
+        args[i].valuesPerRow = valuesPerRow;
+    }
+
     cudaMemcpy(retrieve.data(), ids.const_data_ptr<int>(),
                 numberOfRows * sizeof(int), cudaMemcpyDeviceToHost);
     int* rowIds = retrieve.data();
-    int shardID = rowIds / numRows;
-    for (int j = 0; j < numberOfRows; j++) {
-        float* row = pool[shardID].FindLRU(rowIds[j], j);
-        cudaMemcpy(cudaRows + j * valuesPerRow, row,
-                    sizeof(float) * valuesPerRow, cudaMemcpyDeviceToDevice);
-    }
+    for (int i=1; i<NUM_SHARDS; i++)
+        pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+
+    workerThreadStart(&args[0]);
+
+    for (int i=1; i<NUM_SHARDS; i++)
+        pthread_join(workers[i], NULL);
 
     kernelWeightedSum<<<blocks, threadsPerBlock>>>(
         cudaRows, scores.const_data_ptr<float>(), output.mutable_data_ptr<float>(),

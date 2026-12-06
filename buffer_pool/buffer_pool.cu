@@ -3,12 +3,13 @@
 #include "buffer_pool.h"
 #include <cuda_runtime.h>
 
-BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows) : lru(bpSize), lfu(bpSize) {
+BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows, int sId) : lru(bpSize), lfu(bpSize) {
   bpm_capacity = bpSize;
   bpm_size = 0;
   query_size = clSize;
   batch_size = bSize;
   valueRows = vRows;
+  shardId = sid
   cudaMalloc(&rows_cached, bpm_capacity * clSize * sizeof(float));
   cudaMalloc(&rows_requested, batch_size * clSize * sizeof(float));
   for (int i = 0; i < bpm_capacity; i++) {
