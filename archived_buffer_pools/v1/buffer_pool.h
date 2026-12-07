@@ -18,6 +18,7 @@ class BufferPool {
 
  private:
   auto Fetch(int row_idx, int batch_idx) -> float*;
+  auto FetchBatch(std::vector<int>& row_idxs) -> float*;
   void Evict(int idx);
   void Write(float* query, int idx);
 

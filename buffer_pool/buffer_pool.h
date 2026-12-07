@@ -1,6 +1,7 @@
 #pragma once
 
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "lfu_cache.h"
@@ -12,12 +13,12 @@ class BufferPool {
   virtual ~BufferPool();
 
   int Size() const;
-  auto FindHash(int row_idx, int batch_idx) -> float*;
-  auto FindLRU(int row_idx, int batch_idx) -> float*;
-  auto FindLFU(int row_idx, int batch_idx) -> float*;
+  auto FindHash(std::vector<int>& row_idxs, int batch_idx) -> float*;
+  auto FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float*;
+  auto FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float*;
 
  private:
-  auto Fetch(int row_idx, int batch_idx) -> float*;
+  auto Fetch(std::vector<std::pair<int, int>>& row_idxs, std::vector<float>& batch_values) -> float*;
   void Evict(int idx);
   void Write(float* query, int idx);
 
