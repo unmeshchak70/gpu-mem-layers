@@ -12,15 +12,15 @@ class BufferPool {
   BufferPool(int bufferPoolSize, int querySize, int batchSize, float *valueRows);
   virtual ~BufferPool();
 
-  int Size() const;
+  int Size();
   auto FindHash(std::vector<int>& row_idxs, int batch_idx) -> float*;
   auto FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float*;
   auto FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float*;
 
  private:
-  auto Fetch(std::vector<std::pair<int, int>>& row_idxs, std::vector<float>& batch_values) -> float*;
+  auto Fetch(std::vector<int>& row_idxs, std::vector<int>& batch_idxs, std::vector<float>& batch_values) -> float*;
   void Evict(int idx);
-  void Write(std::vector<float*> value, std::vector<int> row_idxs);
+  void Write(std::vector<float*>& value, std::vector<int>& row_idxs);
 
   int bpm_capacity;
   int bpm_size;
@@ -31,6 +31,8 @@ class BufferPool {
   int* cache_idxs_to_write;
   float** rows_hit;
   int* batch_idxs_hit;
+  float* rows_to_fetch;
+  int* batch_idxs_to_fetch;
   int batch_size;
 
   std::vector<int> free_slots;

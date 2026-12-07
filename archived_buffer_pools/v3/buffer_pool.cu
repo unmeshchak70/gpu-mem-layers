@@ -14,8 +14,6 @@ BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows) : lru(bp
   valueRows = vRows;
   cudaMalloc(&rows_cached, bpm_capacity * clSize * sizeof(float));
   cudaMalloc(&rows_requested, batch_size * clSize * sizeof(float));
-  cudaMalloc(&rows_to_write, batch_size * sizeof(float*));
-  cudaMalloc(&cache_idxs_to_write, batch_size * sizeof(int));
   for (int i = 0; i < bpm_capacity; i++) {
     free_slots.push_back(i);
   }
@@ -32,8 +30,6 @@ BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows) : lru(bp
 BufferPool::~BufferPool() {
   cudaFree(rows_cached);
   cudaFree(rows_requested);
-  cudaFree(rows_to_write);
-  cudaFree(cache_idxs_to_write);
 }
 
 int BufferPool::Size() const { 
@@ -50,7 +46,6 @@ auto BufferPool::Fetch(std::vector<std::pair<int,int>>& row_idxs, std::vector<fl
   return rows_requested;
 }
 
-
 void BufferPool::Evict(int idx) {
   auto it = rows.find(idx);
   if(it == rows.end()) return;
@@ -61,49 +56,17 @@ void BufferPool::Evict(int idx) {
   bpm_size--;
 }
 
-__global__ void writeRows(float* rows_cached, float** values, int* cache_idxs, int numToWrite, int query_size) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= numToWrite * query_size) return;
+void BufferPool::Write(float* query, int row_idx) {
+  if(free_slots.size() == 0) return;
+  int idx = free_slots.back();
+  float* offset = rows_cached + idx * query_size;
+  cudaMemcpy(offset, query, query_size * sizeof(float), cudaMemcpyDeviceToDevice);
 
-    int row = i / query_size;
-    int col = i % query_size;
-
-    rows_cached[cache_idxs[row]*query_size+col] = values[row][col]; 
+  rows[row_idx] = offset;
+  free_slots.pop_back();
+  bpm_size++;
+  return;
 }
-
-
-void BufferPool::Write(std::vector<float*> value, std::vector<int> row_idxs) {
-    if(row_idxs.size() == 0) return;
-    std::vector<float*> values;
-    std::vector<int> cacheIdxs;
-
-    for (int i = 0; i < row_idxs.size(); i++) {
-        int cache_idx = free_slots.back();
-        free_slots.pop_back();
-        cacheIdxs.push_back(cache_idx);
-        values.push_back(value[i]);
-    }
-
-    cudaMemcpy(rows_to_write, value.data(),
-               row_idxs.size() * sizeof(float*), 
-               cudaMemcpyHostToDevice);
-
-    cudaMemcpy(cache_idxs_to_write, cacheIdxs.data(),
-               row_idxs.size() * sizeof(int), 
-               cudaMemcpyHostToDevice);
-
-
-    int blocks = (row_idxs.size()*query_size + NUM_THREADS - 1)/NUM_THREADS;
-    writeRows<<<blocks, NUM_THREADS>>>(rows_cached, rows_to_write, cache_idxs_to_write, row_idxs.size(), query_size);
-
-    cudaDeviceSynchronize();
-
-    for (int i = 0; i < row_idxs.size(); i++) {
-        rows[row_idxs[i]] = rows_cached + cacheIdxs[i] * query_size;
-        bpm_size++;
-    }
-}
-
 
 auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
   std::vector<float> batch_values(row_idxs.size() * query_size);
@@ -157,7 +120,9 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
     Evict(rows.begin()->first);
   }
 
-  Write(offsets, row_idxs_to_write);
+  for(int i = 0; i < row_idxs_to_write.size(); i++) {
+    Write(offsets[i], row_idxs_to_write[i]);
+  }
   
   return rows_requested;
 
@@ -215,15 +180,13 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float* {
   while(free_slots.size() < row_idxs_to_write.size()) {
     Evict(lru.evict());
   }
-
-  Write(offsets, row_idxs_to_write);
   
   for(int i = 0; i < row_idxs_to_write.size(); i++) {
     lru.put(row_idxs_to_write[i], row_idxs_to_write[i]);
+    Write(offsets[i], row_idxs_to_write[i]);
   }
   return rows_requested;
 }
-
 
 auto BufferPool::FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float* {
   std::vector<float> batch_values(row_idxs.size() * query_size);
@@ -279,10 +242,9 @@ auto BufferPool::FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float* {
     Evict(lfu.evict());
   }
 
-  Write(offsets, row_idxs_to_write);
-  
   for(int i = 0; i < row_idxs_to_write.size(); i++) {
     lfu.put(row_idxs_to_write[i], row_idxs_to_write[i]);
+    Write(offsets[i], row_idxs_to_write[i]);
   }
   return rows_requested;
 }
