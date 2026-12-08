@@ -105,7 +105,7 @@ void BufferPool::Write(std::vector<float*> value, std::vector<int> row_idxs) {
 }
 
 
-auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
+auto BufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
   std::vector<float> batch_values(row_idxs.size() * query_size);
   int num_evicted = 0;
   std::vector<std::pair<int, int>> row_idxs_to_fetch;
@@ -163,7 +163,7 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
 
 }
 
-auto BufferPool::FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float* {
+auto BufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
   std::vector<float> batch_values(row_idxs.size() * query_size);
   int num_evicted = 0;
   std::vector<std::pair<int, int>> row_idxs_to_fetch;
@@ -225,7 +225,7 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float* {
 }
 
 
-auto BufferPool::FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float* {
+auto BufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
   std::vector<float> batch_values(row_idxs.size() * query_size);
   int num_evicted = 0;
   std::vector<std::pair<int, int>> row_idxs_to_fetch;

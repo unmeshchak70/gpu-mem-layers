@@ -13,9 +13,9 @@ class BufferPool {
   virtual ~BufferPool();
 
   int Size();
-  auto FindHash(std::vector<int>& row_idxs, int batch_idx) -> float*;
-  auto FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float*;
-  auto FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float*;
+  auto FindHash(std::vector<int>& row_idxs) -> float*;
+  auto FindLRU(std::vector<int>& row_idxs) -> float*;
+  auto FindLFU(std::vector<int>& row_idxs) -> float*;
 
  private:
   auto Fetch(std::vector<int>& row_idxs, std::vector<int>& batch_idxs, std::vector<float>& batch_values) -> float*;
@@ -35,6 +35,7 @@ class BufferPool {
   int* batch_idxs_to_fetch;
   int batch_size;
 
+  std::vector<float> batch_values;
   std::vector<int> free_slots;
 
 

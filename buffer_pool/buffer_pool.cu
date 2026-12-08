@@ -20,6 +20,7 @@ BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows) : lru(bp
   cudaMalloc(&batch_idxs_hit, batch_size * sizeof(int));
   cudaMalloc(&rows_to_fetch, batch_size * query_size*sizeof(float));
   cudaMalloc(&batch_idxs_to_fetch, batch_size * sizeof(int));
+  batch_values.resize(batch_size * query_size);
   for (int i = 0; i < bpm_capacity; i++) {
     free_slots.push_back(i);
   }
@@ -61,13 +62,14 @@ __global__ void fetchRows(float* rows_requested, float* values, int* batch_idxs,
 
 auto BufferPool::Fetch(std::vector<int>& row_idxs, std::vector<int>& batch_idxs, std::vector<float>& batch_values) -> float* {
 
+  
   for(int i = 0; i < row_idxs.size(); i++) {
     for(int j = 0; j < query_size; j++) {
       batch_values[i*query_size+j] = valueRows[row_idxs[i]*query_size+j];
     }
   }
 
-  cudaMemcpy(rows_to_fetch, batch_values.data(), batch_values.size() * sizeof(float), cudaMemcpyHostToDevice);
+  cudaMemcpy(rows_to_fetch, batch_values.data(), row_idxs.size() * query_size * sizeof(float), cudaMemcpyHostToDevice);
   cudaMemcpy(batch_idxs_to_fetch, batch_idxs.data(), row_idxs.size() * sizeof(int),cudaMemcpyHostToDevice);
 
   int blocks = (row_idxs.size()*query_size + NUM_THREADS - 1)/NUM_THREADS;
@@ -140,8 +142,7 @@ __global__ void getHits(float* rows_requested, float** values, int* batch_idxs, 
 }
 
 
-auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
-  std::vector<float> batch_values(row_idxs.size() * query_size);
+auto BufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
   int num_evicted = 0;
   int numHits = 0;
   std::vector<int> row_idxs_to_fetch;
@@ -212,8 +213,7 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs, int batch_idx) -> float* {
   return rows_requested;
 }
 
-auto BufferPool::FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float* {
-  std::vector<float> batch_values(row_idxs.size() * query_size);
+auto BufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
   int numHits = 0;
   int num_evicted = 0;
   std::vector<int> row_idxs_to_fetch;
@@ -290,8 +290,7 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs, int batch_idx) -> float* {
   return rows_requested;
 }
 
-auto BufferPool::FindLFU(std::vector<int>& row_idxs, int batch_idx) -> float* {
-  std::vector<float> batch_values(row_idxs.size() * query_size);
+auto BufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
   int numHits = 0;
   int num_evicted = 0;
   std::vector<int> row_idxs_to_fetch;

@@ -67,7 +67,7 @@ auto BufferPool::Fetch(std::vector<int>& row_idxs, std::vector<int>& batch_idxs,
     }
   }
 
-  cudaMemcpy(rows_to_fetch, batch_values.data(), batch_values.size() * sizeof(float), cudaMemcpyHostToDevice);
+  cudaMemcpy(rows_to_fetch, batch_values.data(), row_idxs.size() * query_size * sizeof(float), cudaMemcpyHostToDevice);
   cudaMemcpy(batch_idxs_to_fetch, batch_idxs.data(), row_idxs.size() * sizeof(int),cudaMemcpyHostToDevice);
 
   int blocks = (row_idxs.size()*query_size + NUM_THREADS - 1)/NUM_THREADS;
