@@ -41,6 +41,8 @@ class BufferPool {
 
   enum class CacheType {LRU, Hash, LFU};
   CacheType style = CacheType::LRU;
+  cudaStream_t stream;
+  cudaStream_t hitStream;
 
   // value rows to fetch from CPU memory
   float *valueRows;

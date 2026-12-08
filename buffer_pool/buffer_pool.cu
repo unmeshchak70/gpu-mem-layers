@@ -12,6 +12,8 @@ BufferPool::BufferPool(int bpSize, int clSize, int bSize, float* vRows) : lru(bp
   query_size = clSize;
   batch_size = bSize;
   valueRows = vRows;
+  cudaStreamCreate(&stream);
+  cudaStreamCreate(&hitStream);
   cudaMalloc(&rows_cached, bpm_capacity * clSize * sizeof(float));
   cudaMalloc(&rows_requested, batch_size * clSize * sizeof(float));
   cudaMalloc(&rows_to_write, batch_size * sizeof(float*));
@@ -43,6 +45,8 @@ BufferPool::~BufferPool() {
   cudaFree(batch_idxs_hit);
   cudaFree(rows_to_fetch);
   cudaFree(batch_idxs_to_fetch);
+  cudaStreamDestroy(stream);
+  cudaStreamDestroy(hitStream);
 }
 
 int BufferPool::Size() { 
@@ -69,11 +73,11 @@ auto BufferPool::Fetch(std::vector<int>& row_idxs, std::vector<int>& batch_idxs,
     }
   }
 
-  cudaMemcpy(rows_to_fetch, batch_values.data(), row_idxs.size() * query_size * sizeof(float), cudaMemcpyHostToDevice);
-  cudaMemcpy(batch_idxs_to_fetch, batch_idxs.data(), row_idxs.size() * sizeof(int),cudaMemcpyHostToDevice);
+  cudaMemcpyAsync(rows_to_fetch, batch_values.data(), row_idxs.size() * query_size * sizeof(float), cudaMemcpyHostToDevice, stream);
+  cudaMemcpyAsync(batch_idxs_to_fetch, batch_idxs.data(), row_idxs.size() * sizeof(int),cudaMemcpyHostToDevice, stream);
 
   int blocks = (row_idxs.size()*query_size + NUM_THREADS - 1)/NUM_THREADS;
-  fetchRows<<<blocks, NUM_THREADS>>>(rows_requested, rows_to_fetch, batch_idxs_to_fetch, row_idxs.size(), query_size);
+  fetchRows<<<blocks, NUM_THREADS, 0, stream>>>(rows_requested, rows_to_fetch, batch_idxs_to_fetch, row_idxs.size(), query_size);
   return rows_requested;
 }
 
@@ -111,19 +115,19 @@ void BufferPool::Write(std::vector<float*>& value, std::vector<int>& row_idxs) {
         values.push_back(value[i]);
     }
 
-    cudaMemcpy(rows_to_write, value.data(),
+    cudaMemcpyAsync(rows_to_write, value.data(),
                row_idxs.size() * sizeof(float*), 
-               cudaMemcpyHostToDevice);
+               cudaMemcpyHostToDevice, stream);
 
-    cudaMemcpy(cache_idxs_to_write, cacheIdxs.data(),
+    cudaMemcpyAsync(cache_idxs_to_write, cacheIdxs.data(),
                row_idxs.size() * sizeof(int), 
-               cudaMemcpyHostToDevice);
+               cudaMemcpyHostToDevice, stream);
 
 
     int blocks = (row_idxs.size()*query_size + NUM_THREADS - 1)/NUM_THREADS;
-    writeRows<<<blocks, NUM_THREADS>>>(rows_cached, rows_to_write, cache_idxs_to_write, row_idxs.size(), query_size);
+    writeRows<<<blocks, NUM_THREADS, 0, stream>>>(rows_cached, rows_to_write, cache_idxs_to_write, row_idxs.size(), query_size);
 
-    cudaDeviceSynchronize();
+    cudaStreamSynchronize(stream);
 
     for (int i = 0; i < row_idxs.size(); i++) {
         rows[row_idxs[i]] = rows_cached + cacheIdxs[i] * query_size;
@@ -162,24 +166,23 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
     }
   }
 
-
-  cudaMemcpy(rows_hit, hits.data(),
+  if(numHits > 0) {
+  cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
 
-  cudaMemcpy(batch_idxs_hit, batch_idxs.data(),
+  cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+  }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
 
   int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
-  
-  if(numHits > 0) {
-    getHits<<<blocks, NUM_THREADS>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
 
-    cudaDeviceSynchronize();
-  }
+  cudaStreamSynchronize(hitStream);
+  cudaStreamSynchronize(stream);
 
   std::vector<float*> offsets;
   std::vector<int> row_idxs_to_write;
@@ -234,25 +237,23 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
     }
   }
 
-  cudaMemcpy(rows_hit, hits.data(),
+  if(numHits > 0) {
+  cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
 
-  cudaMemcpy(batch_idxs_hit, batch_idxs.data(),
+  cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+  }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
 
   int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
 
-  if(numHits > 0) {
-    getHits<<<blocks, NUM_THREADS>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
-
-    cudaDeviceSynchronize();
-  }
-
-  cudaDeviceSynchronize();
+  cudaStreamSynchronize(hitStream);
+  cudaStreamSynchronize(stream);
 
 
   std::vector<float*> offsets;
@@ -311,24 +312,23 @@ auto BufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
     }
   }
 
-  cudaMemcpy(rows_hit, hits.data(),
+  if(numHits > 0) {
+  cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
 
-  cudaMemcpy(batch_idxs_hit, batch_idxs.data(),
+  cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
-              cudaMemcpyHostToDevice);
+              cudaMemcpyHostToDevice, hitStream);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+  }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
 
   int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
 
-  if(numHits > 0) {
-    getHits<<<blocks, NUM_THREADS>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
-
-    cudaDeviceSynchronize();
-  }
-
+  cudaStreamSynchronize(hitStream);
+  cudaStreamSynchronize(stream);
 
   std::vector<float*> offsets;
   std::vector<int> row_idxs_to_write;

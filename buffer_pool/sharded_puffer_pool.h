@@ -42,4 +42,3 @@ class ShardedBufferPool {
     pthread_t workers[NUM_BUFFER_POOLS];
     WorkerArgs args[NUM_BUFFER_POOLS];
 };
-
