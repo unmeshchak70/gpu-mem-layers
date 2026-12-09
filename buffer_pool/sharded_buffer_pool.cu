@@ -5,7 +5,6 @@
 #include <cuda_runtime.h>
 #include <vector>
 #include <pthread.h>
-#include <omp.h>
 
 #define NUM_BUFFER_POOLS 8
 #define NUM_THREADS 256
@@ -72,7 +71,6 @@ auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
         args[i].original_idxs.clear();
     }
 
-    #pragma omp parallel for
     for (int i=0; i<row_idxs.size(); i++) {
         int shard = row_idxs[i] % numShards;
         args[shard].row_idxs.push_back(row_idxs[i]);
@@ -161,7 +159,6 @@ auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
         args[i].original_idxs.clear();
     }
 
-    #pragma omp parallel for
     for (int i=0; i<row_idxs.size(); i++) {
         int shard = row_idxs[i] % numShards;
         args[shard].row_idxs.push_back(row_idxs[i]);

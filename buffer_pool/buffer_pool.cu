@@ -167,6 +167,7 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
   }
 
   if(numHits > 0) {
+    int blocks = (numHits * query_size + NUM_THREADS - 1) / NUM_THREADS;
   cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
               cudaMemcpyHostToDevice, hitStream);
@@ -174,12 +175,10 @@ auto BufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
   cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
               cudaMemcpyHostToDevice, hitStream);
-    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(rows_requested, rows_hit, batch_idxs_hit, numHits, query_size);
   }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
-
-  int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
 
   cudaStreamSynchronize(hitStream);
   cudaStreamSynchronize(stream);
@@ -238,6 +237,7 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
   }
 
   if(numHits > 0) {
+    int blocks = (numHits * query_size + NUM_THREADS - 1) / NUM_THREADS;
   cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
               cudaMemcpyHostToDevice, hitStream);
@@ -245,12 +245,10 @@ auto BufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
   cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
               cudaMemcpyHostToDevice, hitStream);
-    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(rows_requested, rows_hit, batch_idxs_hit, numHits, query_size);
   }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
-
-  int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
 
   cudaStreamSynchronize(hitStream);
   cudaStreamSynchronize(stream);
@@ -313,6 +311,7 @@ auto BufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
   }
 
   if(numHits > 0) {
+    int blocks = (numHits * query_size + NUM_THREADS - 1) / NUM_THREADS;
   cudaMemcpyAsync(rows_hit, hits.data(),
               numHits * sizeof(float*), 
               cudaMemcpyHostToDevice, hitStream);
@@ -320,12 +319,10 @@ auto BufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
   cudaMemcpyAsync(batch_idxs_hit, batch_idxs.data(),
               numHits * sizeof(int), 
               cudaMemcpyHostToDevice, hitStream);
-    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(values_returned, rows_hit, batch_idxs_hit, numHits, query_size);
+    getHits<<<blocks, NUM_THREADS, 0, hitStream>>>(rows_requested, rows_hit, batch_idxs_hit, numHits, query_size);
   }
 
   float* values_returned = Fetch(row_idxs_to_fetch, batch_idxs_to_fetch, batch_values);
-
-  int blocks = (numHits*query_size + NUM_THREADS-1) / NUM_THREADS;
 
   cudaStreamSynchronize(hitStream);
   cudaStreamSynchronize(stream);
