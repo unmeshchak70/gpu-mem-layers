@@ -1,11 +1,6 @@
 #pragma once
 
-#include <array>
-#include <cstdint>
-#include <functional>
-#include <queue>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include "buffer_pool.h"
@@ -39,29 +34,14 @@ class ShardedBufferPool {
   auto FindLFU(std::vector<int>& row_idxs) -> float*;
 
  private:
-  using HotEntry = std::pair<int, int>;
-  using HotHeap = std::priority_queue<HotEntry, std::vector<HotEntry>, std::greater<HotEntry>>;
-  void refreshHotRows(HotHeap& heap);
-  float* findRows(std::vector<int>& row_idxs, CacheType policy);
-  void selectHotRows(HotHeap& heap, int id, int count);
-
-  static constexpr int hotCapacity = 128;
-
   std::vector<BufferPool> pools;
   int numShards;
   float* rows_requested;
   float** row_locs;
   float* hot_rows;
-  const void* mappedRows;
-  void* deviceHotUpdates = nullptr;
   int querySize = 0;
   std::unordered_map<int, int> hotIdx;
   std::unordered_map<int, int> hotCnts;
-  std::array<int, hotCapacity> slotRows;
-  std::vector<std::int8_t> hotSlots;
-  std::vector<int> counts;
-  std::vector<int> touched;
-  std::vector<float*> locations;
 
     pthread_t workers[NUM_BUFFER_POOLS];
     WorkerArgs args[NUM_BUFFER_POOLS];
