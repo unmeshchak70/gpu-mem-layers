@@ -1,7 +1,7 @@
 #pragma once
 
 #include "buffer_pool.h"
-#include "sharded_puffer_pool.h"
+#include "sharded_buffer_pool.h"
 #include <cuda_runtime.h>
 #include <mutex>
 #include <vector>

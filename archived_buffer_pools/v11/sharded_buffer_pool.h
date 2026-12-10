@@ -39,6 +39,8 @@ class ShardedBufferPool {
   float* rows_requested;
   float** row_locs;
   float* hot_rows;
+  int* hot_row_ids;
+  void updateHotRows(std::vector<int>& rowIds);
   int querySize = 0;
   std::unordered_map<int, int> hotIdx;
   std::unordered_map<int, int> hotCnts;

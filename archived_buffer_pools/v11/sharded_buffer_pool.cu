@@ -1,7 +1,7 @@
 #pragma once
 
 #include "buffer_pool.h"
-#include "sharded_puffer_pool.h"
+#include "sharded_buffer_pool.h"
 #include <cuda_runtime.h>
 #include <queue>
 #include <vector>
@@ -15,6 +15,7 @@ ShardedBufferPool::ShardedBufferPool(int bpSize, int clSize, int bSize, float* v
     cudaMalloc(&rows_requested, bSize * clSize * sizeof(float));
     cudaMalloc(&row_locs, bSize * sizeof(float*));
     cudaMalloc(&hot_rows, HOT_CACHE_SIZE * clSize * sizeof(float));
+    cudaMalloc(&hot_row_ids, HOT_CACHE_SIZE * sizeof(int));
     pools.reserve(NUM_BUFFER_POOLS);
     for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
         pools.emplace_back(bpSize, clSize, bSize, vRows);
@@ -37,6 +38,7 @@ ShardedBufferPool::~ShardedBufferPool() {
     cudaFree(rows_requested);
     cudaFree(row_locs);
     cudaFree(hot_rows);
+    cudaFree(hot_row_ids);
 }
 
 
@@ -67,6 +69,17 @@ void* workerThreadStart(void* threadArgs) {
 
     return NULL;
     
+}
+
+
+__global__ void updateHotRows(float* hot_rows, float* values, int* row_ids, int numRows, int query_size) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= numRows * query_size) return;
+
+    int row = i / query_size;
+    int col = i % query_size;
+
+    hot_rows[i] = values[(size_t)row_ids[row]*query_size+col];
 }
 
 
@@ -136,15 +149,20 @@ auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
     cudaDeviceSynchronize();
 
     hotIdx.clear();
-    int idx = 0;
+    std::vector<int> rowIds;
     while(!minHeap.empty()) {
         int rowId = minHeap.top().second;
         minHeap.pop();
-        cudaMemcpy(hot_rows+idx*querySize, args[0].valueRows+rowId * querySize,
-            querySize * sizeof(float), cudaMemcpyHostToDevice);
-        hotIdx[rowId] = idx;
-        idx++;
+        hotIdx[rowId] = rowIds.size();
+        rowIds.push_back(rowId);
     }
+
+    if(rowIds.empty()) return;
+
+    cudaMemcpy(hot_row_ids, rowIds.data(), rowIds.size() * sizeof(int), cudaMemcpyHostToDevice);
+    int blocks = (rowIds.size()*querySize + NUM_THREADS - 1)/NUM_THREADS;
+    updateHotRows<<<blocks, NUM_THREADS>>>(hot_rows, args[0].valueRows, hot_row_ids, rowIds.size(), querySize);
+    cudaDeviceSynchronize();
 
     return rows_requested;
 }
@@ -216,15 +234,14 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
     cudaDeviceSynchronize();
 
     hotIdx.clear();
-    int idx = 0;
+    std::vector<int> rowIds;
     while(!minHeap.empty()) {
         int rowId = minHeap.top().second;
         minHeap.pop();
-        cudaMemcpy(hot_rows+idx*querySize, args[0].valueRows+rowId * querySize,
-            querySize * sizeof(float), cudaMemcpyHostToDevice);
-        hotIdx[rowId] = idx;
-        idx++;
+        hotIdx[rowId] = rowIds.size();
+        rowIds.push_back(rowId);
     }
+    updateHotRows(rowIds);
 
     return rows_requested;
 }
@@ -295,15 +312,14 @@ auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
     cudaDeviceSynchronize();
 
     hotIdx.clear();
-    int idx = 0;
+    std::vector<int> rowIds;
     while(!minHeap.empty()) {
         int rowId = minHeap.top().second;
         minHeap.pop();
-        cudaMemcpy(hot_rows+idx*querySize, args[0].valueRows+rowId * querySize,
-            querySize * sizeof(float), cudaMemcpyHostToDevice);
-        hotIdx[rowId] = idx;
-        idx++;
+        hotIdx[rowId] = rowIds.size();
+        rowIds.push_back(rowId);
     }
+    updateHotRows(rowIds);
 
     return rows_requested;
 }
