@@ -35,9 +35,13 @@ class BufferPool {
   int* batch_idxs_hit;
   float* rows_to_fetch;
   int* batch_idxs_to_fetch;
+  int* buffer_idxs_to_fetch;
   int batch_size;
+  float* cpu_mapped_values;
+  int* miss_ids;
 
   std::vector<float> batch_values;
+  std::vector<int> fetchBufferPos;
   std::vector<int> free_slots;
 
 

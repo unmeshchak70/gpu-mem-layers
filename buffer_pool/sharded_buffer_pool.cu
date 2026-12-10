@@ -1,25 +1,23 @@
-#pragma once
-
 #include "buffer_pool.h"
-#include "sharded_puffer_pool.h"
+#include "sharded_buffer_pool.h"
 #include <cuda_runtime.h>
 #include <vector>
 #include <pthread.h>
+#include <algorithm>
 
-#define NUM_BUFFER_POOLS 32;
 #define NUM_WORKERS 8
 #define NUM_THREADS 256
 
 ShardedBufferPool::ShardedBufferPool(int bpSize, int clSize, int bSize, float* vRows) {
-    tasks.resize(NUM_THREADS);
-    cudaMalloc(&rows_requested, bSize * clSize * sizeof(float));
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+    tasks.reserve(NUM_BUFFER_POOLS);
     cudaMalloc(&row_locs, bSize * sizeof(float*));
     pools.reserve(NUM_BUFFER_POOLS);
     for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
         pools.emplace_back(bpSize, clSize, bSize, vRows);
         tasks.push_back({i, {}, {}, nullptr});
     }
-    numShards = NUM_BUFFER_POOLS;
 
     for (int i=0; i<NUM_WORKERS; i++) {
         // TODO: Set thread arguments here.
@@ -31,7 +29,6 @@ ShardedBufferPool::ShardedBufferPool(int bpSize, int clSize, int bSize, float* v
 }
 
 ShardedBufferPool::~ShardedBufferPool() {
-    cudaFree(rows_requested);
     cudaFree(row_locs);
 }
 
@@ -57,7 +54,7 @@ void* workerThreadStart(void* threadArgs) {
     while(true) {
         int i = sPool->currTask.fetch_add(1);
         if(i >= sPool->tasks.size()) {
-            return nullptr;
+            break;
         }
 
         if(args->type == CacheType::Hash) {
@@ -67,6 +64,9 @@ void* workerThreadStart(void* threadArgs) {
         } else if (args->type == CacheType::LFU) {
             sPool->tasks[i].rowsReturned = sPool->pools[sPool->tasks[i].shard].FindLFU(sPool->tasks[i].row_idxs);
         }
+        for (int j = 0; j < sPool->tasks[i].original_idxs.size(); j++) {
+            sPool->locs[sPool->tasks[i].original_idxs[j]] = sPool->tasks[i].rowsReturned + j * args->querySize;
+        }
 
     }
 
@@ -75,53 +75,8 @@ void* workerThreadStart(void* threadArgs) {
 }
 
 
-auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float* {
-    currTask.store(0);
-    for(int i = 0; i < NUM_WORKERS; i++) {
-        args[i].row_idxs.clear();
-        args[i].original_idxs.clear();
-        args[i].shardedPool = this;
-    }
-
-    for (int i=0; i<row_idxs.size(); i++) {
-        int shard = row_idxs[i] % numShards;
-        tasks[shard].row_idxs.push_back(row_idxs[i]);
-        tasks[shard].original_idxs.push_back(i);
-    }
-
-    for (int i=0; i<numShards; i++) {
-        args[i].type = CacheType::LRU;
-        if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
-    }
-
-    workerThreadStart(&args[0]);
-
-    // wait for worker threads to complete
-    for (int i=1; i<numShards; i++)
-        pthread_join(workers[i], NULL);
-
-    std::vector<float*> locs(row_idxs.size());
-    for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
-        for(int j = 0; j < tasks[i].original_idxs.size(); j++) {
-            locs[tasks[i].original_idxs[j]] = tasks[i].rowsReturned+j*args[0].querySize;
-        }
-    }
-
-    cudaDeviceSynchronize();
-
-    cudaMemcpy(row_locs, locs.data(),
-               locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
-
-
-    int blocks = (row_idxs.size()*args[0].querySize + NUM_THREADS - 1)/NUM_THREADS;
-
-    combineRows<<<blocks,NUM_THREADS>>>(rows_requested, row_locs, row_idxs.size(), args[0].querySize);
-    cudaDeviceSynchronize();
-    return rows_requested;
-}
-
-
-auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
+auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float** {
+    locs.resize(row_idxs.size());
     currTask.store(0);
     for(int i = 0; i < NUM_WORKERS; i++) {
         args[i].row_idxs.clear();
@@ -135,12 +90,12 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
     }
 
     for (int i=0; i<row_idxs.size(); i++) {
-        int shard = row_idxs[i] % numShards;
+        int shard = row_idxs[i] % NUM_BUFFER_POOLS;
         tasks[shard].row_idxs.push_back(row_idxs[i]);
         tasks[shard].original_idxs.push_back(i);
     }
 
-    for (int i=0; i<numShards; i++) {
+    for (int i=0; i<NUM_WORKERS; i++) {
         args[i].type = CacheType::LRU;
         if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
     }
@@ -148,15 +103,8 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
     workerThreadStart(&args[0]);
 
     // wait for worker threads to complete
-    for (int i=1; i<numShards; i++)
+    for (int i=1; i<NUM_WORKERS; i++)
         pthread_join(workers[i], NULL);
-
-    std::vector<float*> locs(row_idxs.size());
-    for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
-        for(int j = 0; j < tasks[i].original_idxs.size(); j++) {
-            locs[tasks[i].original_idxs[j]] = tasks[i].rowsReturned+j*args[0].querySize;
-        }
-    }
 
     cudaDeviceSynchronize();
 
@@ -164,14 +112,12 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float* {
                locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
 
 
-    int blocks = (row_idxs.size()*args[0].querySize + NUM_THREADS - 1)/NUM_THREADS;
-
-    combineRows<<<blocks,NUM_THREADS>>>(rows_requested, row_locs, row_idxs.size(), args[0].querySize);
-    cudaDeviceSynchronize();
-    return rows_requested;
+    return row_locs;
 }
 
-auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
+
+auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float** {
+    locs.resize(row_idxs.size());
     currTask.store(0);
     for(int i = 0; i < NUM_WORKERS; i++) {
         args[i].row_idxs.clear();
@@ -179,13 +125,56 @@ auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
         args[i].shardedPool = this;
     }
 
+    for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
+        tasks[i].row_idxs.clear();
+        tasks[i].original_idxs.clear();
+    }
+
     for (int i=0; i<row_idxs.size(); i++) {
-        int shard = row_idxs[i] % numShards;
+        int shard = row_idxs[i] % NUM_BUFFER_POOLS;
         tasks[shard].row_idxs.push_back(row_idxs[i]);
         tasks[shard].original_idxs.push_back(i);
     }
 
-    for (int i=0; i<numShards; i++) {
+    for (int i=0; i<NUM_WORKERS; i++) {
+        args[i].type = CacheType::LRU;
+        if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+    }
+
+    workerThreadStart(&args[0]);
+
+    // wait for worker threads to complete
+    for (int i=1; i<NUM_WORKERS; i++)
+        pthread_join(workers[i], NULL);
+
+    cudaDeviceSynchronize();
+    cudaMemcpy(row_locs, locs.data(),
+               locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
+
+    return row_locs;
+}
+
+auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float** {
+    locs.resize(row_idxs.size());
+    currTask.store(0);
+    for(int i = 0; i < NUM_WORKERS; i++) {
+        args[i].row_idxs.clear();
+        args[i].original_idxs.clear();
+        args[i].shardedPool = this;
+    }
+
+    for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
+        tasks[i].row_idxs.clear();
+        tasks[i].original_idxs.clear();
+    }
+
+    for (int i=0; i<row_idxs.size(); i++) {
+        int shard = row_idxs[i] % NUM_BUFFER_POOLS;
+        tasks[shard].row_idxs.push_back(row_idxs[i]);
+        tasks[shard].original_idxs.push_back(i);
+    }
+
+    for (int i=0; i<NUM_WORKERS; i++) {
         args[i].type = CacheType::LFU;
         if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
     }
@@ -193,25 +182,12 @@ auto ShardedBufferPool::FindLFU(std::vector<int>& row_idxs) -> float* {
     workerThreadStart(&args[0]);
 
     // wait for worker threads to complete
-    for (int i=1; i<numShards; i++)
+    for (int i=1; i<NUM_WORKERS; i++)
         pthread_join(workers[i], NULL);
 
-    std::vector<float*> locs(row_idxs.size());
-    for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
-        for(int j = 0; j < tasks[i].original_idxs.size(); j++) {
-            locs[tasks[i].original_idxs[j]] = tasks[i].rowsReturned+j*args[0].querySize;
-        }
-    }
-
     cudaDeviceSynchronize();
-
     cudaMemcpy(row_locs, locs.data(),
                locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
 
-
-    int blocks = (row_idxs.size()*args[0].querySize + NUM_THREADS - 1)/NUM_THREADS;
-
-    combineRows<<<blocks,NUM_THREADS>>>(rows_requested, row_locs, row_idxs.size(), args[0].querySize);
-    cudaDeviceSynchronize();
-    return rows_requested;
+    return row_locs;
 }

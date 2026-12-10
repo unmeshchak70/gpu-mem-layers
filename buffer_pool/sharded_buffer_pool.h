@@ -12,7 +12,7 @@
 #include "buffer_pool.h"
 #include <pthread.h>
 
-#define NUM_BUFFER_POOLS 32
+#define NUM_BUFFER_POOLS 16
 
 enum class CacheType {LRU, Hash, LFU};
 
@@ -21,9 +21,9 @@ class ShardedBufferPool {
   ShardedBufferPool(int bpSize, int clSize, int bSize, float* vRows);
   virtual ~ShardedBufferPool();
 
-  auto FindHash(std::vector<int>& row_idxs) -> float*;
-  auto FindLRU(std::vector<int>& row_idxs) -> float*;
-  auto FindLFU(std::vector<int>& row_idxs) -> float*;
+  auto FindHash(std::vector<int>& row_idxs) -> float**;
+  auto FindLRU(std::vector<int>& row_idxs) -> float**;
+  auto FindLFU(std::vector<int>& row_idxs) -> float**;
 
   typedef struct {
     int bufferPoolSize;
@@ -49,11 +49,11 @@ class ShardedBufferPool {
   std::atomic<int> currTask{0};
   std::vector<Task> tasks;
   std::vector<BufferPool> pools;
+  std::vector<float*> locs;
 
  private:
 
   int numShards;
-  float* rows_requested;
   float** row_locs;
 
     pthread_t workers[NUM_BUFFER_POOLS];
