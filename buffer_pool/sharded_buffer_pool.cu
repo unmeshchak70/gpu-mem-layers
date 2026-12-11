@@ -54,9 +54,11 @@ void* workerThreadStart(void* threadArgs) {
     while(true) {
         int i = sPool->currTask.fetch_add(1);
         if(i >= sPool->tasks.size()) {
+            args->finishedAt = ShardedBufferPool::Clock::now();
             break;
         }
 
+        if (args->measureLRU) sPool->tasks[i].lookupStarted = ShardedBufferPool::Clock::now();
         if(args->type == CacheType::Hash) {
             sPool->tasks[i].rowsReturned = sPool->pools[sPool->tasks[i].shard].FindHash(sPool->tasks[i].row_idxs);
         } else if (args->type == CacheType::LRU) {
@@ -64,6 +66,7 @@ void* workerThreadStart(void* threadArgs) {
         } else if (args->type == CacheType::LFU) {
             sPool->tasks[i].rowsReturned = sPool->pools[sPool->tasks[i].shard].FindLFU(sPool->tasks[i].row_idxs);
         }
+        if (args->measureLRU) sPool->tasks[i].lookupFinished = ShardedBufferPool::Clock::now();
         for (int j = 0; j < sPool->tasks[i].original_idxs.size(); j++) {
             sPool->locs[sPool->tasks[i].original_idxs[j]] = sPool->tasks[i].rowsReturned + j * args->querySize;
         }
@@ -82,6 +85,8 @@ auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float** {
         args[i].row_idxs.clear();
         args[i].original_idxs.clear();
         args[i].shardedPool = this;
+        args[i].finishedAt = Clock::time_point::max();
+        args[i].measureLRU = measureLRU;
     }
 
     for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
@@ -96,25 +101,58 @@ auto ShardedBufferPool::FindHash(std::vector<int>& row_idxs) -> float** {
     }
 
     for (int i=0; i<NUM_WORKERS; i++) {
-        args[i].type = CacheType::LRU;
-        if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+        args[i].type = CacheType::Hash;
+        if (i != 0) {
+            pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+            if (measureLRU && i == 1) dispatchStarted = Clock::now();
+        }
     }
 
+    lastWorkerLaunch = Clock::now();
     workerThreadStart(&args[0]);
 
     // wait for worker threads to complete
     for (int i=1; i<NUM_WORKERS; i++)
         pthread_join(workers[i], NULL);
 
-    cudaDeviceSynchronize();
+    if (measureLRU) workersJoined = Clock::now();
+    firstWorkerFinish = args[0].finishedAt;
+    for (int i = 1; i < NUM_WORKERS; i++) {
+        firstWorkerFinish = std::min(firstWorkerFinish, args[i].finishedAt);
+    }
 
+    cudaDeviceSynchronize();
     cudaMemcpy(row_locs, locs.data(),
                locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
 
-
+    if (measureLRU) pointersReady = Clock::now();
     return row_locs;
 }
 
+void ShardedBufferPool::measureLookupIntervals() {
+    using Ms = std::chrono::duration<double, std::milli>;
+    struct Event { Clock::time_point time; int delta; };
+    std::array<Event, 2 * NUM_BUFFER_POOLS> events;
+    size_t eventCount = 0;
+    for (const auto& task : tasks) {
+        if (task.lookupFinished <= dispatchStarted) continue;
+        events[eventCount++] = {std::max(task.lookupStarted, dispatchStarted), 1};
+        events[eventCount++] = {task.lookupFinished, -1};
+    }
+    std::sort(events.begin(), events.begin() + eventCount, [](const Event& a, const Event& b) {
+        return a.time < b.time;
+    });
+    lookupMs.fill(0.0);
+    int active = 0;
+    auto previous = dispatchStarted;
+    for (size_t i = 0; i < eventCount; ++i) {
+        const auto& event = events[i];
+        lookupMs[std::min(active, 2)] += Ms(event.time - previous).count();
+        active += event.delta;
+        previous = event.time;
+    }
+    lookupMs[0] += Ms(workersJoined - previous).count();
+}
 
 auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float** {
     locs.resize(row_idxs.size());
@@ -123,6 +161,8 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float** {
         args[i].row_idxs.clear();
         args[i].original_idxs.clear();
         args[i].shardedPool = this;
+        args[i].finishedAt = Clock::time_point::max();
+        args[i].measureLRU = measureLRU;
     }
 
     for(int i = 0; i < NUM_BUFFER_POOLS; i++) {
@@ -138,19 +178,30 @@ auto ShardedBufferPool::FindLRU(std::vector<int>& row_idxs) -> float** {
 
     for (int i=0; i<NUM_WORKERS; i++) {
         args[i].type = CacheType::LRU;
-        if(i != 0) pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+        if (i != 0) {
+            pthread_create(&workers[i], NULL, workerThreadStart, &args[i]);
+            if (measureLRU && i == 1) dispatchStarted = Clock::now();
+        }
     }
 
+    lastWorkerLaunch = Clock::now();
     workerThreadStart(&args[0]);
 
     // wait for worker threads to complete
     for (int i=1; i<NUM_WORKERS; i++)
         pthread_join(workers[i], NULL);
 
+    if (measureLRU) workersJoined = Clock::now();
+    firstWorkerFinish = args[0].finishedAt;
+    for (int i = 1; i < NUM_WORKERS; i++) {
+        firstWorkerFinish = std::min(firstWorkerFinish, args[i].finishedAt);
+    }
+
     cudaDeviceSynchronize();
     cudaMemcpy(row_locs, locs.data(),
                locs.size() * sizeof(float*), cudaMemcpyHostToDevice);
 
+    if (measureLRU) pointersReady = Clock::now();
     return row_locs;
 }
 

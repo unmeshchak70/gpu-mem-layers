@@ -14,7 +14,7 @@ void fill_synthetic(float* table, size_t num_rows) {
 }
 
 __global__ void kernel_weighted_sum(const float* rows, const int* ids, const float* weights,
-                                    int k, float* output) {
+                                    int k, float* output, float** rowPtrs = nullptr) {
   __shared__ int row_ids[VALUES_PER_ROW];
   __shared__ float row_weights[VALUES_PER_ROW];
 
@@ -28,14 +28,19 @@ __global__ void kernel_weighted_sum(const float* rows, const int* ids, const flo
 
   float sum = 0.f;
   for (int j = 0; j < k; j++) {
-    sum += row_weights[j] * rows[(size_t)row_ids[j] * VALUES_PER_ROW + col];
-  }
+    int row = row_ids[j];
+    if(rowPtrs != nullptr) {
+      sum += row_weights[j] * rowPtrs[row][col];
+    } else {
+      sum += row_weights[j] * rows[(size_t)row_ids[j] * VALUES_PER_ROW + col];
+    }
+  } 
   output[(size_t)blockIdx.x * VALUES_PER_ROW + col] = sum;
 }
 
 void weighted_sum(const float* rows, const int* ids, const float* weights, int num_lookups,
-                  int k, float* output) {
-  kernel_weighted_sum<<<num_lookups, VALUES_PER_ROW>>>(rows, ids, weights, k, output);
+                  int k, float* output, float** rowPtrs) {
+  kernel_weighted_sum<<<num_lookups, VALUES_PER_ROW>>>(rows, ids, weights, k, output, rowPtrs);
 }
 
 void ondemand_fetch(float* staged, const float* table, const int* ids, int count) {

@@ -8,6 +8,7 @@
 #include <utility>
 #include <vector>
 #include <atomic>
+#include <chrono>
 
 #include "buffer_pool.h"
 #include <pthread.h>
@@ -18,6 +19,7 @@ enum class CacheType {LRU, Hash, LFU};
 
 class ShardedBufferPool {
  public:
+  using Clock = std::chrono::steady_clock;
   ShardedBufferPool(int bpSize, int clSize, int bSize, float* vRows);
   virtual ~ShardedBufferPool();
 
@@ -37,6 +39,8 @@ class ShardedBufferPool {
     std::vector<float*> rowsReturnedWorker;
     std::vector<int> original_idxs;
     ShardedBufferPool* shardedPool;
+    Clock::time_point finishedAt;
+    bool measureLRU = false;
   } WorkerArgs;
 
 
@@ -45,11 +49,22 @@ class ShardedBufferPool {
     std::vector<int> row_idxs;
     std::vector<int> original_idxs;
     float* rowsReturned;
+    Clock::time_point lookupStarted;
+    Clock::time_point lookupFinished;
   };
   std::atomic<int> currTask{0};
   std::vector<Task> tasks;
   std::vector<BufferPool> pools;
   std::vector<float*> locs;
+  Clock::time_point lastWorkerLaunch;
+  Clock::time_point firstWorkerFinish;
+  bool measureLRU = false;
+  Clock::time_point dispatchStarted;
+  Clock::time_point workersJoined;
+  Clock::time_point pointersReady;
+  // Intervals with zero, one, or at least two workers inside FindLRU.
+  std::array<double, 3> lookupMs{};
+  void measureLookupIntervals();
 
  private:
 

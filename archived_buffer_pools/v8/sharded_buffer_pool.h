@@ -23,18 +23,11 @@ class ShardedBufferPool {
   auto FindLRU(std::vector<int>& row_idxs) -> float*;
   auto FindLFU(std::vector<int>& row_idxs) -> float*;
 
-  typedef struct {
-    int bufferPoolSize;
+  struct WorkerArgs {
     int querySize;
-    int batchSize;
-    float* valueRows;
-    int threadId;
-    std::vector<int> row_idxs;
-    int numShards;
     CacheType type;
-    std::vector<int> original_idxs;
     ShardedBufferPool* bufferPools;
-  } WorkerArgs;
+  };
 
   struct Task {
     int shard;
@@ -49,11 +42,12 @@ class ShardedBufferPool {
   std::atomic<int> nextTask{0};
   std::vector<float*> locs;
 
-  int numTasks = 0;
+  float* task_rows;
   std::vector<BufferPool> pools;
 
  private:
 
+  float* Find(std::vector<int>& row_idxs, CacheType type);
   int numShards;
   float* rows_requested;
   float** row_locs;

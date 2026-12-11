@@ -1,17 +1,22 @@
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "baselines.h"
 #include "buffer_pool/buffer_pool.h"
-#include "buffer_pool/sharded_puffer_pool.h"
+#include "buffer_pool/sharded_buffer_pool.h"
 #include "pkm/CycleTimer.h"
 
-const double CACHE_FRACS[] = {0.05, 0.10, 0.25};
+const double CACHE_FRACS[] = {0.10};
 
 int num_rows, k, ids_per_batch, num_lookups, num_batches;
 std::string policy;
@@ -44,30 +49,85 @@ void check_output(const std::string& name, int b) {
   }
 }
 
-template <class F>
-void run_batches(const std::string& name, int cache_rows, F run_batch) {
+template <class F, class Report = std::nullptr_t>
+void run_batches(const std::string& name, int cache_rows, F run_batch,
+                 Report report = nullptr) {
+  std::vector<double> times;
   for (int b = 0; b < num_batches; b++) {
     double start = CycleTimer::currentSeconds();
     run_batch(b);
     cudaDeviceSynchronize();
     double ms = 1000.0 * (CycleTimer::currentSeconds() - start);
+    if constexpr (!std::is_same_v<Report, std::nullptr_t>) report(b);
 
-    if (b == 0 || b == num_batches - 1) check_output(name, b);
-    printf("%s,%d,%d,%.4f\n", name.c_str(), cache_rows, b, ms);
+    if (b == num_batches - 1) check_output(name, b);
+    if (b > 0) times.push_back(ms);
   }
+  std::sort(times.begin(), times.end());
+  int mid = times.size()/2;
+  double median = (times[(times.size()-1)/2] + times[mid])/2.0;
+  double mean = std::accumulate(times.begin(), times.end(), 0.0)/times.size();
+  printf("%-12s %7d cache rows  median %.3f ms/batch mean %.3f ms/batch\n",
+          name.c_str(), cache_rows, median, mean);
 }
+
+void sum_pool_rows(float* rows) {
+  weighted_sum(rows, nullptr, device_weights, num_lookups, k, device_output, nullptr);
+}
+
+void sum_pool_rows(float** rows) {
+  weighted_sum(nullptr, nullptr, device_weights, num_lookups, k, device_output, rows);
+}
+
 
 template <class Pool>
 void run_pool(const std::string& name, int rows_per_pool, int num_pools) {
   Pool pool(rows_per_pool, VALUES_PER_ROW, ids_per_batch, host_table);
   std::vector<int> batch;
+  using Clock = ShardedBufferPool::Clock;
+  using Ms = std::chrono::duration<double, std::milli>;
+  Clock::time_point batchStart, weightedStart;
+  bool profile = false;
+  if constexpr (std::is_same_v<Pool, ShardedBufferPool>) {
+    profile = (policy == "lru" && std::getenv("PKM_PROFILE_LRU") != nullptr) ||
+              (policy == "hash" && std::getenv("PKM_PROFILE_HASH") != nullptr);
+    pool.measureLRU = profile;
+    if (profile) fprintf(stderr,
+        "batch,through_first_pthread_ms,zero_lookup_ms,one_lookup_ms,multiple_lookup_ms,"
+        "copy_pointers_ms,weighted_sum_ms,last_pthread_ms,first_exit_ms\n");
+  }
   run_batches(name, rows_per_pool * num_pools, [&](int b) {
+    if (profile) batchStart = Clock::now();
     batch.assign(batch_ids(b), batch_ids(b) + ids_per_batch);
-    float* rows;
-    if (policy == "lru") rows = pool.FindLRU(batch);
-    else if (policy == "lfu") rows = pool.FindLFU(batch);
-    else rows = pool.FindHash(batch);
-    weighted_sum(rows, nullptr, device_weights, num_lookups, k, device_output);
+
+    if (policy == "lru") {
+      auto rows = pool.FindLRU(batch);
+      if (profile) weightedStart = Clock::now();
+      sum_pool_rows(rows);
+    }
+    else if (policy == "lfu") {
+      auto rows = pool.FindLFU(batch);
+      sum_pool_rows(rows);
+    }
+    else{
+      auto rows = pool.FindHash(batch);
+      if (profile) weightedStart = Clock::now();
+      sum_pool_rows(rows);
+    }
+  }, [&](int b) {
+    if constexpr (std::is_same_v<Pool, ShardedBufferPool>) {
+      if (profile && b > 0) {
+        const auto done = Clock::now();
+        pool.measureLookupIntervals();
+        fprintf(stderr, "%d,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n", b,
+                Ms(pool.dispatchStarted - batchStart).count(),
+                pool.lookupMs[0], pool.lookupMs[1], pool.lookupMs[2],
+                Ms(pool.pointersReady - pool.workersJoined).count(),
+                Ms(done - weightedStart).count(),
+                Ms(pool.lastWorkerLaunch - batchStart).count(),
+                Ms(pool.firstWorkerFinish - batchStart).count());
+      }
+    }
   });
 }
 
@@ -119,6 +179,19 @@ int main(int argc, char** argv) {
     cudaMemcpy(device_ids, batch_ids(b), ids_bytes, cudaMemcpyHostToDevice);
     weighted_sum(mapped_table, device_ids, device_weights, num_lookups, k, device_output);
   });
+
+  float* unified_table;
+  cudaMallocManaged(&unified_table, table_bytes);
+  for (int row = 0; row < num_rows; row++) {
+    for (int col = 0; col < VALUES_PER_ROW; col++) {
+      unified_table[(size_t)row * VALUES_PER_ROW + col] = synthetic_value(row, col);
+    }
+  }
+  run_batches("unified", 0, [&](int b) {
+    cudaMemcpy(device_ids, batch_ids(b), ids_bytes, cudaMemcpyHostToDevice);
+    weighted_sum(unified_table, device_ids, device_weights, num_lookups, k, device_output);
+  });
+  cudaFree(unified_table);
 
   float* staged;
   cudaMalloc(&staged, (size_t)ids_per_batch * ROW_BYTES);
