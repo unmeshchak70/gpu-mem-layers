@@ -35,43 +35,20 @@
 
   <h2>Summary</h2>
   <p>
-    We are building a GPU buffer pool that lets product-key memory layers use
-    value tables larger than GPU memory by keeping the full table in host memory
-    and caching hot rows in device memory. Our CUDA implementation on GHC RTX 2080s
-    combines a concurrent GPU cache with batch-level request deduplication,
-    skew-aware replacement, and a per-batch choice between zero-copy reads and bulk
-    transfers for missed rows. We evaluate it against an all-in-GPU table, on-demand
-    host fetching, and CUDA Unified Memory.
+    We built a GPU buffer pool in CUDA and C++ that caches the hot rows of a product-key memory layer's 
+    value table in GPU memory while the full table stays in host memory, with 16 shards whose bookkeeping 
+    runs in parallel on 8 CPU threads. On the GHC machines (NVIDIA RTX 2080, 8-core Intel i7-9700), with 
+    a cache of 10\% of the table, it takes 5\% less time per batch than reading every row from host memory 
+    on real product-key memory (PKM) traces from WikiText, 33\% less on Banking77 and 69\% less on SQuAD, 
+    and it is up to $4.5\times$ faster than a single unsharded pool.
   </p>
-
-  <h2>Schedule</h2>
-  <table>
-    <thead>
-      <tr><th>Week</th><th>Goals</th><th>Owner</th></tr>
-    </thead>
-    <tbody>
-      <tr>
-        <td>Nov 23-29</td>
-        <td>Finish the all-in-GPU gather, on-demand host fetch, Unified Memory baselines as well as the implementations for concurrent GPU hash table, cached gather kernel, batch deduplication, and pin counts by the end of Thanksgiving break. Further brainstorm how to satisfactorily extend our project to more than just a hashtable/cache as prescribed in the grader comment for our initial proposal (for example, Meta's memory layers).</td>
-        <td>Both</td>
-      </tr>
-      <tr>
-        <td>Nov 30-Dec 6</td>
-        <td>Evaluating and tuning our system on the extension (undecided for now). Evaluation sweeps over an architecture making use of product-key memory layers (such as Meta's Memory Layers). This may require us to use more powerful compute than the GHC machines (like NCSA, Google Colab, AWS/Azure) depending on the scale of the model. A profile of what limits performance using Nsight.</td>
-        <td>Both</td>
-      </tr>
-      <tr>
-        <td>Dec 7-11</td>
-        <td>Compile the final report and prepare for the poster session.</td>
-        <td>Both</td>
-      </tr>
-    </tbody>
-  </table>
 
   <h2>Documents</h2>
   <ul>
-    <li><a href="15418_project.pdf">Project proposal (PDF)</a></li>
+    <li><a href="15418_proposal.pdf">Project proposal (PDF)</a></li>
     <li><a href="15418_milestone_report.pdf">Milestone report (PDF)</a></li>
+    <li><a href="15418_final_report.pdf">Final report (PDF)</a></li>
+    <li><a href="15_418_Final_Poster.pdf">Poster (PDF)</a></li>
   </ul>
 </body>
 </html>
